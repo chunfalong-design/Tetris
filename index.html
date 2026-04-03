@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Retro Tetris v3.2 - 全能遊戲生成大師</title>
+    <style>
+        :root {
+            --neon-color: #00f3ff;
+            --bg-color: #0d0221;
+            --grid-color: #1a1a2e;
+            --accent-color: #ff00ff;
+            --level-color: #00ff00;
+        }
+
+        body {
+            background-color: var(--bg-color);
+            color: var(--neon-color);
+            font-family: 'Courier New', Courier, monospace;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            margin: 0;
+            padding: 10px;
+            overflow: hidden;
+            touch-action: manipulation;
+            text-shadow: 0 0 5px var(--neon-color);
+        }
+
+        /* 掃描線 */
+        body::before {
+            content: " ";
+            display: block;
+            position: absolute;
+            top: 0; left: 0; bottom: 0; right: 0;
+            background: linear-gradient(rgba(18, 16, 16, 0) 50%, rgba(0, 0, 0, 0.1) 50%);
+            z-index: 10;
+            background-size: 100% 4px;
+            pointer-events: none;
+        }
+
+        h1 { margin: 5px 0; font-size: 1.2rem; }
+
+        #game-container {
+            position: relative;
+            border: 3px solid var(--neon-color);
+            box-shadow: 0 0 15px var(--neon-color);
+            background: rgba(0, 0, 0, 0.9);
+        }
+
+        canvas {
+            display: block;
+            background-color: var(--grid-color);
+            width: 200px;
+            height: 340px;
+        }
+
+        #ui { 
+            display: flex; 
+            justify-content: space-around; 
+            width: 100%; 
+            max-width: 300px; 
+            margin: 5px 0; 
+        }
+        .stat-box { text-align: center; }
+        .stat-label { font-size: 0.8rem; color: #aaa; }
+        #score { font-size: 1.5rem; color: var(--accent-color); }
+        #level { font-size: 1.5rem; color: var(--level-color); }
+
+        .controller {
+            display: grid;
+            grid-template-columns: repeat(4, 1fr);
+            gap: 8px;
+            width: 100%;
+            max-width: 340px;
+            margin-top: 10px;
+        }
+
+        .btn {
+            background: rgba(0, 243, 255, 0.1);
+            border: 2px solid var(--neon-color);
+            color: var(--neon-color);
+            padding: 12px 2px;
+            border-radius: 8px;
+            text-align: center;
+            font-size: 0.9rem;
+            font-weight: bold;
+            user-select: none;
+            cursor: pointer;
+        }
+
+        .btn:active { background: var(--neon-color); color: #000; }
+        .btn.wide { grid-column: span 2; }
+        .btn.rotate { border-color: var(--accent-color); color: var(--accent-color); }
+
+        .audio-hint {
+            font-size: 0.7rem;
+            background: #ff0000;
+            color: white;
+            padding: 2px 10px;
+            margin-bottom: 5px;
+            border-radius: 10px;
+            animation: blink 1s infinite;
+        }
+
+        @keyframes blink { 0% {opacity: 1;} 50% {opacity: 0.3;} 100% {opacity: 1;} }
+    </style>
+</head>
+<body onclick="initAudio()"> <div class="audio-hint" id="audio-msg">點擊螢幕開啟音效</div>
+    <h1>RETRO TETRIS v3.2</h1>
+    
+    <div id="ui">
+        <div class="stat-box">
+            <div class="stat-label">SCORE</div>
+            <div id="score">0</div>
+        </div>
+        <div class="stat-box">
+            <div class="stat-label">LEVEL</div>
+            <div id="level">0</div>
+        </div>
+    </div>
+
+    <div id="game-container">
+        <canvas id="tetris" width="240" height="400"></canvas>
+    </div>
+
+    <div class="controller">
+        <div class="btn rotate" id="btn-up">旋轉 (↑)</div>
+        <div class="btn rotate" id="btn-down">旋轉 (↓)</div>
+        <div class="btn wide" id="btn-space">直接掉落 (Space)</div>
+        <div class="btn" id="btn-left">左 (←)</div>
+        <div class="btn" id="btn-drop">加速 (S)</div>
+        <div class="btn" id="btn-right">右 (→)</div>
+        <div class="btn" id="btn-reset">重開</div>
+    </div>
+
+<script>
+// --- 音效引擎 ---
+let audioCtx = null;
+
+function initAudio() {
+    if (!audioCtx) {
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        document.getElementById('audio-msg').style.display = 'none';
+    }
+    if (audioCtx.state === 'suspended') {
+        audioCtx.resume();
+    }
+}
+
+function playSound(type) {
+    if (!audioCtx || audioCtx.state !== 'running') return;
+
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+    const now = audioCtx.currentTime;
+
+    if (type === 'drop') {
+        // 下落音：短促的中音 "嘟"
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(200, now);
+        gain.gain.setValueAtTime(0.04, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.05);
+        osc.start();
+        osc.stop(now + 0.05);
+    } else if (type === 'move') {
+        osc.type = 'square';
+        osc.frequency.setValueAtTime(150, now);
+        gain.gain.setValueAtTime(0.05, now);
+        gain.gain.exponentialRampToValueAtTime(0.01, now + 0.05);
+        osc.start();
+        osc.stop(now + 0.05);
+    } else if (type === 'rotate') {
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(440, now);
+        gain.gain.setValueAtTime(0.06, now);
+        gain.gain.exponentialRampToValueAtTime(0.01, now + 0.1);
+        osc.start();
+        osc.stop(now + 0.1);
+    } else if (type === 'clear') {
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(523, now);
+        osc.frequency.exponentialRampToValueAtTime(1046, now + 0.2);
+        gain.gain.setValueAtTime(0.1, now);
+        osc.start();
+        osc.stop(now + 0.2);
+    }
+}
+
+// --- 遊戲邏輯 ---
+const canvas = document.getElementById('tetris');
+const context = canvas.getContext('2d');
+const scoreElement = document.getElementById('score');
+const levelElement = document.getElementById('level');
+
+context.scale(20, 20);
+
+function createPiece(type) {
+    if (type === 'I') return [[0, 1, 0, 0], [0, 1, 0, 0], [0, 1, 0, 0], [0, 1, 0, 0]];
+    if (type === 'L') return [[0, 2, 0], [0, 2, 0], [0, 2, 2]];
+    if (type === 'J') return [[0, 3, 0], [0, 3, 0], [3, 3, 0]];
+    if (type === 'O') return [[4, 4], [4, 4]];
+    if (type === 'Z') return [[5, 5, 0], [0, 5, 5], [0, 0, 0]];
+    if (type === 'S') return [[0, 6, 6], [6, 6, 0], [0, 0, 0]];
+    if (type === 'T') return [[0, 7, 0], [7, 7, 7], [0, 0, 0]];
+}
+
+const colors = [null, '#00f3ff', '#ff00ff', '#4d4dff', '#ffff00', '#ff4d4d', '#4dff4d', '#ffa500'];
+const arena = createMatrix(12, 20);
+const player = { pos: {x: 0, y: 0}, matrix: null, score: 0 };
+
+let dropCounter = 0;
+let dropInterval = 1000;
+let lastTime = 0;
+let currentLevel = 0;
+
+function updateStats() {
+    scoreElement.innerText = player.score;
+    let newLevel = Math.floor(player.score / 100);
+    if (newLevel > 5) newLevel = 5;
+    
+    if (newLevel !== currentLevel) {
+        currentLevel = newLevel;
+        const speeds = [1000, 800, 600, 450, 300, 150];
+        dropInterval = speeds[currentLevel];
+    }
+    levelElement.innerText = currentLevel;
+}
+
+function draw() {
+    context.fillStyle = '#1a1a2e';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    drawMatrix(arena, {x: 0, y: 0});
+    drawMatrix(player.matrix, player.pos);
+}
+
+function drawMatrix(matrix, offset) {
+    matrix.forEach((row, y) => {
+        row.forEach((value, x) => {
+            if (value !== 0) {
+                context.fillStyle = colors[value];
+                context.fillRect(x + offset.x, y + offset.y, 1, 1);
+                context.strokeStyle = 'rgba(255,255,255,0.3)';
+                context.lineWidth = 0.05;
+                context.strokeRect(x + offset.x, y + offset.y, 1, 1);
+            }
+        });
+    });
+}
+
+function arenaSweep() {
+    let rowCount = 1;
+    outer: for (let y = arena.length - 1; y > 0; --y) {
+        for (let x = 0; x < arena[y].length; ++x) {
+            if (arena[y][x] === 0) continue outer;
+        }
+        const row = arena.splice(y, 1)[0].fill(0);
+        arena.unshift(row);
+        ++y;
+        player.score += rowCount * 10;
+        rowCount *= 2;
+        playSound('clear');
+    }
+    updateStats();
+}
+
+function collide(arena, player) {
+    const [m, o] = [player.matrix, player.pos];
+    for (let y = 0; y < m.length; ++y) {
+        for (let x = 0; x < m[y].length; ++x) {
+            if (m[y][x] !== 0 && (arena[y + o.y] && arena[y + o.y][x + o.x]) !== 0) return true;
+        }
+    }
+    return false;
+}
+
+function createMatrix(w, h) {
+    const matrix = [];
+    while (h--) matrix.push(new Array(w).fill(0));
+    return matrix;
+}
+
+function merge(arena, player) {
+    player.matrix.forEach((row, y) => {
+        row.forEach((value, x) => {
+            if (value !== 0) arena[y + player.pos.y][x + player.pos.x] = value;
+        });
+    });
+}
+
+function rotate(matrix, dir) {
+    for (let y = 0; y < matrix.length; ++y) {
+        for (let x = 0; x < y; ++x) [matrix[x][y], matrix[y][x]] = [matrix[y][x], matrix[x][y]];
+    }
+    if (dir > 0) matrix.forEach(row => row.reverse());
+    else matrix.reverse();
+}
+
+function playerDrop() {
+    player.pos.y++;
+    // 下落音效
+    playSound('drop');
+    
+    if (collide(arena, player)) {
+        player.pos.y--;
+        merge(arena, player);
+        playerReset();
+        arenaSweep();
+    }
+    dropCounter = 0;
+}
+
+function playerMove(dir) {
+    player.pos.x += dir;
+    if (collide(arena, player)) player.pos.x -= dir;
+    else playSound('move');
+}
+
+function playerReset() {
+    const pieces = 'ILJOTSZ';
+    player.matrix = createPiece(pieces[pieces.length * Math.random() | 0]);
+    player.pos.y = 0;
+    player.pos.x = (arena[0].length / 2 | 0) - (player.matrix[0].length / 2 | 0);
+    if (collide(arena, player)) {
+        arena.forEach(row => row.fill(0));
+        player.score = 0;
+        currentLevel = 0;
+        dropInterval = 1000;
+        updateStats();
+    }
+}
+
+function playerRotate(dir) {
+    const pos = player.pos.x;
+    let offset = 1;
+    rotate(player.matrix, dir);
+    while (collide(arena, player)) {
+        player.pos.x += offset;
+        offset = -(offset + (offset > 0 ? 1 : -1));
+        if (offset > player.matrix[0].length) {
+            rotate(player.matrix, -dir);
+            player.pos.x = pos;
+            return;
+        }
+    }
+    playSound('rotate');
+}
+
+function hardDrop() {
+    while(!collide(arena, player)) {
+        player.pos.y++;
+    }
+    player.pos.y--;
+    merge(arena, player);
+    playerReset();
+    arenaSweep();
+    playSound('move');
+}
+
+function update(time = 0) {
+    const deltaTime = time - lastTime;
+    lastTime = time;
+    dropCounter += deltaTime;
+    if (dropCounter > dropInterval) playerDrop();
+    draw();
+    requestAnimationFrame(update);
+}
+
+const handleInput = (key) => {
+    initAudio(); // 每次按鍵都確保音訊啟動
+    if (key === 'left') playerMove(-1);
+    if (key === 'right') playerMove(1);
+    if (key === 'up' || key === 'down') playerRotate(1);
+    if (key === 'drop') playerDrop();
+    if (key === 'space') hardDrop();
+    if (key === 'reset') { arena.forEach(row => row.fill(0)); player.score = 0; playerReset(); updateStats(); }
+};
+
+document.addEventListener('keydown', e => {
+    if (e.keyCode === 37) handleInput('left');
+    else if (e.keyCode === 39) handleInput('right');
+    else if (e.keyCode === 38 || e.keyCode === 40) handleInput('up');
+    else if (e.keyCode === 83) handleInput('drop');
+    else if (e.keyCode === 32) handleInput('space');
+});
+
+const bindBtn = (id, action) => {
+    const el = document.getElementById(id);
+    el.addEventListener('pointerdown', (e) => { e.preventDefault(); handleInput(action); });
+};
+
+bindBtn('btn-up', 'up'); bindBtn('btn-down', 'down');
+bindBtn('btn-left', 'left'); bindBtn('btn-right', 'right');
+bindBtn('btn-drop', 'drop'); bindBtn('btn-space', 'space');
+bindBtn('btn-reset', 'reset');
+
+playerReset();
+updateStats();
+update();
+</script>
+</body>
+</html>
